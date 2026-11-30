@@ -31,7 +31,7 @@ async function deliver(message) {
       'Content-Type': 'application/json'
     },
     body: JSON.stringify({
-      from: message.from,
+      from: message.from, 
       to: [message.to],
       subject: message.subject,
       text: message.text,
