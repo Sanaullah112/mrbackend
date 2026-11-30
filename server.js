@@ -14,9 +14,19 @@ if (process.env.JWT_SECRET.length < 32) {
   console.error("JWT_SECRET must be at least 32 characters");
   process.exit(1);
 }
+try {
+  console.log("Connecting to MongoDB Atlas...");
 
-await mongoose.connect(process.env.MONGO_URI);
-console.log("MongoDB connected");
+  await mongoose.connect(process.env.MONGO_URI, {
+    serverSelectionTimeoutMS: 15000,
+    connectTimeoutMS: 15000,
+  });
+
+  console.log("MongoDB connected successfully!");
+} catch (error) {
+  console.error("MongoDB connection failed:", error.message);
+  process.exit(1);
+}
 await Promise.all([Admin.init()]);
 
 if (!(await Admin.countDocuments())) {

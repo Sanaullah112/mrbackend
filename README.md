@@ -19,7 +19,7 @@ Announcements to students need an **approved template**. Send `waTemplate: {name
 (`params` default `["student_name","message"]` maps to template variables {{1}}, {{2}}). Without a template, free text only reaches students who messaged you in the last 24 hours.
 A document/image attachment becomes the template's HEADER (create the template with a document or image header).
 
-**Email:** set `SMTP_*` and `EMAIL_FROM`. For Gmail, use `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, `SMTP_SECURE=false`, your Gmail address for `SMTP_USER`, and a Google app password for `SMTP_PASS` (not your normal account password). Use a bulk-capable provider with SPF/DKIM/DMARC set up. Each recipient gets an individual email with a signed unsubscribe link (needs `PUBLIC_BASE_URL`).
+**Email:** For hosted deployments, use Resend's HTTP API by setting `RESEND_API_KEY` and `EMAIL_FROM` in the backend host's environment. Verify the sender domain with Resend first. The HTTP API works on hosts that restrict outbound SMTP. Local development can continue to use `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER` and `SMTP_PASS` with `EMAIL_FROM`; Resend is preferred when both providers are configured. Each recipient gets an individual email with a signed unsubscribe link (needs `PUBLIC_BASE_URL`).
 SMTP gives no delivery webhooks, so email stops at **Sent** (accepted by your SMTP server) unless you add your provider's webhook.
 Admin account notifications use the same SMTP settings and go to `ADMIN_NOTIFICATION_EMAIL` (defaults to `armansana999@gmail.com`). They are sent when an account email or password changes, or an admin creates a staff/admin account. Notifications include account/action details only; passwords are never emailed.
 
