@@ -3,47 +3,66 @@ import jwt from 'jsonwebtoken';
 import { readFile } from 'node:fs/promises';
 import { httpErr } from '../utils.js';
 
+const useResend = () => !!process.env.RESEND_API_KEY;
 export const emailConfigured = () => !!(
-  process.env.EMAIL_FROM &&
-  (process.env.RESEND_API_KEY || process.env.SMTP_HOST)
+  process.env.EMAIL_FROM && (useResend() || process.env.SMTP_HOST)
 );
+
 let tx;
-const transport = () => tx ??= nodemailer.createTransport({
-  host: process.env.SMTP_HOST,
-  port: +(process.env.SMTP_PORT || 465),
-  secure: process.env.SMTP_SECURE !== 'false',
-  auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined,
-  pool: true, maxConnections: 3,
-  connectionTimeout: 30000,
-  greetingTimeout: 30000,
-  socketTimeout: 60000,
-  tls: { rejectUnauthorized: false }
-});
+function transport() {
+  if (tx) return tx;
+  const port = +(process.env.SMTP_PORT || 465);
+  // 465 = implicit TLS, 587 = STARTTLS. An explicit SMTP_SECURE always wins.
+  const secure = process.env.SMTP_SECURE ? process.env.SMTP_SECURE === 'true' : port === 465;
+  tx = nodemailer.createTransport({
+    host: process.env.SMTP_HOST,
+    port,
+    secure,
+    auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined,
+    pool: !process.env.VERCEL, // pooled connections do not survive serverless freezes
+    maxConnections: 3,
+    connectionTimeout: 15000,
+    greetingTimeout: 15000,
+    socketTimeout: 30000
+  });
+  return tx;
+}
+
 const h = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 async function deliver(message) {
-  if (!process.env.RESEND_API_KEY) return transport().sendMail(message);
+  if (!useResend()) return transport().sendMail(message);
 
-  const response = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({
-      from: message.from, 
-      to: [message.to],
-      subject: message.subject,
-      text: message.text,
-      html: message.html,
-      headers: message.headers,
-      attachments: await Promise.all((message.attachments || []).map(async attachment => ({
-        filename: attachment.filename,
-        content_type: attachment.contentType,
-        content: (await readFile(attachment.path)).toString('base64')
-      })))
-    })
-  });
+  const attachments = await Promise.all((message.attachments || []).map(async a => ({
+    filename: a.filename,
+    content_type: a.contentType,
+    content: (await readFile(a.path)).toString('base64')
+  })));
+
+  let response;
+  try {
+    response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      signal: AbortSignal.timeout(20000),
+      headers: {
+        Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        from: message.from,
+        to: [message.to],
+        subject: message.subject,
+        text: message.text,
+        html: message.html,
+        headers: message.headers,
+        attachments
+      })
+    });
+  } catch (e) {
+    const why = e.name === 'TimeoutError' ? 'timed out' : e.message;
+    throw httpErr(503, `Email: could not reach Resend (${why})`, { retryable: true });
+  }
+
   const result = await response.json().catch(() => ({}));
   if (!response.ok) {
     const retryable = response.status === 408 || response.status === 429 || response.status >= 500;
@@ -72,16 +91,18 @@ export async function sendEmail({ to, subject, body, student, attachment }) {
     return info.messageId;
   } catch (e) {
     if (e.status) throw e;
+    if (e.code === 'ENOENT') throw httpErr(422, 'Email: the attachment file is missing on the server', { retryable: false });
     const c = e.responseCode;
-    // Reset the cached transport on connection errors so the next attempt creates a fresh one
-    if (!c || e.code === 'ECONNECTION' || e.code === 'ETIMEDOUT' || e.code === 'ESOCKET') tx = null;
+    // Drop the cached SMTP transport on connection errors so the next attempt starts fresh
+    if (!c || ['ECONNECTION', 'ETIMEDOUT', 'ESOCKET'].includes(e.code)) tx = null;
     throw httpErr(c || 0, `Email: ${e.message}`, { retryable: !c || (c >= 400 && c < 500) });
   }
 }
 
 export async function sendAdminNotification({ subject, body }) {
-  if (!emailConfigured()) throw new Error('SMTP email is not configured');
-  const to = process.env.ADMIN_NOTIFICATION_EMAIL || 'armansana999@gmail.com';
+  if (!emailConfigured()) throw new Error('Email is not configured');
+  const to = process.env.ADMIN_NOTIFICATION_EMAIL;
+  if (!to) throw new Error('ADMIN_NOTIFICATION_EMAIL is not set');
   const text = String(body);
   const info = await deliver({
     from: process.env.EMAIL_FROM,
